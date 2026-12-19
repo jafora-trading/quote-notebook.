@@ -81,7 +81,7 @@ window.addEventListener('DOMContentLoaded',()=>{
       let lg='';
       const L=b.login;
       if(obj(L)&&['user','salt','hash','rsalt','rhash'].every(k=>typeof L[k]==='string'&&L[k])&&!localStorage.getItem('quoteNotebook.login')){
-        localStorage.setItem('quoteNotebook.login',JSON.stringify({user:L.user,salt:L.salt,hash:L.hash,rsalt:L.rsalt,rhash:L.rhash,tsec:/^[A-Z2-7]{16,64}$/.test(L.tsec||'')?L.tsec:undefined}));
+        localStorage.setItem('quoteNotebook.login',JSON.stringify({user:L.user,salt:L.salt,hash:L.hash,rsalt:L.rsalt,rhash:L.rhash,tsec:/^[A-Z2-7]{16,64}$/.test(L.tsec||'')?L.tsec:undefined,email:typeof L.email==='string'?L.email:undefined,users:Array.isArray(L.users)?L.users.filter(x=>obj(x)&&['user','salt','hash'].every(k=>typeof x[k]==='string'&&x[k])).map(x=>({user:x.user,email:typeof x.email==='string'?x.email:undefined,salt:x.salt,hash:x.hash})):undefined}));
         lg=' Your login came too: use the same user name and passcode next time you open the file.';
       }
       say('Restored '+n+' quote(s), '+m+' saved item(s) and '+x+' stock or money entries from the backup.'+lg);
@@ -220,6 +220,7 @@ td small{display:block;color:var(--muted);font:12px var(--sans)}
     </form>
     <button id="new" class="primary" disabled>+ New quote</button>
     <button id="login" type="button">Login</button>
+    <span id="who" class="status" hidden></span>
     <button id="logout" type="button" hidden>Log out</button>
     <button id="install" type="button" hidden>Install computer app</button>
   </header>
@@ -1466,42 +1467,118 @@ async function checkTotp(secret,code){
   for(const d of [0,-1,1])if(await totp(secret,c+d)===code)return true;
   return false;
 }
+const LIC_PUB={"key_ops":["verify"],"ext":true,"kty":"EC","x":"UEbM96oTHlSipjIuTno0iAT1gPY4AVK74rmDnV4muRo","y":"tgIJohgtsvm97apXvGjpvkJzEf0BXzg_gjhxDbajz90","crv":"P-256"};
+const LICKEY='quoteNotebook.license';
+const b64u={enc:b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''),
+  dec:t=>{t=String(t).replace(/-/g,'+').replace(/_/g,'/');while(t.length%4)t+='=';return Uint8Array.from(atob(t),c=>c.charCodeAt(0));}};
+async function licVerify(key){
+  try{
+    const [p,sg]=String(key).trim().split('.');if(!p||!sg)return null;
+    const pub=await crypto.subtle.importKey('jwk',LIC_PUB,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+    if(!(await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,b64u.dec(sg),b64u.dec(p))))return null;
+    const d=JSON.parse(new TextDecoder().decode(b64u.dec(p)));
+    return {customer:String(d.c||''),exp:/^\d{4}-\d{2}-\d{2}$/.test(d.e||'')?d.e:'',issued:String(d.i||''),id:String(d.n||'')};
+  }catch(e){return null;}
+}
+async function licStatus(){
+  let key='';try{key=localStorage.getItem(LICKEY)||'';}catch(e){}
+  if(!key||!cryptoOk())return {state:'none'};
+  const d=await licVerify(key);if(!d)return {state:'bad'};
+  if(d.exp&&today()>d.exp)return {state:'expired',...d};
+  return {state:'ok',days:d.exp?Math.ceil((Date.parse(d.exp)-Date.parse(today()))/864e5):Infinity,...d};
+}
+async function saveLicense(k,err){
+  const d=await licVerify(k);
+  if(!d){err.style.color='var(--bad)';err.textContent='This key is not valid. Copy the whole key again, without spaces added.';return false;}
+  try{localStorage.setItem(LICKEY,k.trim());}catch(e){err.style.color='var(--bad)';err.textContent='This browser cannot save the key.';return false;}
+  return true;
+}
+async function drawLic(){
+  const box=$('#licbox');if(!box)return;const st=await licStatus();
+  const txt=st.state==='ok'?'Licensed to '+st.customer+(st.exp?'. Valid until '+st.exp+' ('+st.days+' days left).':'. No end date.'):st.state==='expired'?'The license for '+st.customer+' ended on '+st.exp+'.':st.state==='bad'?'The saved license key is not valid.':'No license key entered.'+(window.__REQUIRE_LICENSE?'':' This copy does not need one.');
+  const ta=h('textarea',{id:'lkset',rows:3,placeholder:'Paste the license key here'}),err=h('div',{class:'err',role:'alert'});
+  box.replaceChildren(h('h3',null,'License'),h('p',{class:'status',id:'licstatus'},txt),ta,err,
+    h('button',{type:'button',id:'lkbtn',onclick:async()=>{if(await saveLicense(ta.value,err))drawLic();}},'Save license key'));
+}
+function showLicense(st){
+  const lock=$('#lock'),app=$('#app');app.hidden=true;lock.hidden=false;
+  const err=h('div',{class:'err',role:'alert'}),ta=h('textarea',{id:'lk',rows:4,placeholder:'Paste the license key here'});
+  const head=st.state==='expired'?'License ended':'License needed';
+  const why=st.state==='expired'?'The license for '+st.customer+' ended on '+st.exp+'. Your quotes are still saved on this computer. Enter a new key to continue.':st.state==='bad'?'The saved key is not valid. Enter a valid key.':'Enter the license key you received from the seller to start using the notebook.';
+  lock.replaceChildren(h('form',{class:'settings',onsubmit:async e=>{
+    e.preventDefault();if(await saveLicense(ta.value,err)){const st2=await licStatus();if(st2.state==='ok')proceedAfterLicense();else showLicense(st2);}
+  }},h('h1',null,head),h('p',null,why),ta,err,h('button',{class:'primary',type:'submit',id:'lact'},'Activate'),
+    h('p',{class:'status'},'The key is tied to your company name and may have an end date. You need the internet only to receive the key, not to use the notebook.')));
+  ta.focus();
+}
+function proceedAfterLicense(){
+  const lock=$('#lock'),app=$('#app');
+  if(getLogin()&&!unlocked()){if(cryptoOk())showLock();else{lock.hidden=true;app.hidden=false;}}
+  else{lock.hidden=true;app.hidden=false;}
+  licStatus().then(st=>{if(st.state==='ok'&&st.days<=14)say('Your license ends in '+st.days+' day(s) on '+st.exp+'. Ask the seller for a new key.',true);});
+}
 function getLogin(){try{return JSON.parse(localStorage.getItem(LKEY)||'null');}catch(e){return null;}}
 function setLogin(v){try{if(v)localStorage.setItem(LKEY,JSON.stringify(v));else localStorage.removeItem(LKEY);return true;}catch(e){return false;}}
 const unlocked=()=>{try{return sessionStorage.getItem('qn.in')==='1';}catch(e){return false;}};
 const setUnlocked=v=>{try{if(v)sessionStorage.setItem('qn.in','1');else sessionStorage.removeItem('qn.in');}catch(e){}};
+const validEmail=t=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t);
 async function check(user,pass){
-  const L=getLogin();if(!L)return true;
-  return user.trim().toLowerCase()===L.user.toLowerCase()&&(await hashPass(pass,L.salt))===L.hash;
+  const L=getLogin();if(!L)return {name:'',admin:true};
+  const n=user.trim().toLowerCase(),is=x=>String(x.user).toLowerCase()===n||String(x.email||'').toLowerCase()===n;
+  if(is(L))return (await hashPass(pass,L.salt))===L.hash?{name:L.user,admin:true}:null;
+  const u=(L.users||[]).find(is);
+  return u&&(await hashPass(pass,u.salt))===u.hash?{name:u.user,admin:false}:null;
 }
+function nameTaken(L,name,email){
+  const ns=[name,email].filter(Boolean).map(x=>x.toLowerCase());
+  return [L,...(L.users||[]),...(L.pending||[])].some(x=>ns.includes(String(x.user).toLowerCase())||(x.email&&ns.includes(String(x.email).toLowerCase())));
+}
+const whoAmI=()=>{try{return {name:sessionStorage.getItem('qn.who')||'',adm:sessionStorage.getItem('qn.adm')!=='0'};}catch(e){return {name:'',adm:true};}};
+const setWho=(n,adm)=>{try{sessionStorage.setItem('qn.who',n);sessionStorage.setItem('qn.adm',adm?'1':'0');}catch(e){}};
 async function checkPass(pass){const L=getLogin();return !L||(await hashPass(pass,L.salt))===L.hash;}
 let fails=0,until=0;
 const tooMany=err=>{if(Date.now()<until){err.textContent='Too many wrong tries. Wait '+Math.ceil((until-Date.now())/1000)+' seconds.';return true;}return false;};
 const wrong=()=>{fails++;if(fails>=5){until=Date.now()+30000;fails=0;}};
-function enter(){const lock=$('#lock'),app=$('#app');fails=0;setUnlocked(true);lock.hidden=true;app.hidden=false;syncLoginButtons();}
+function enter(name,adm){const lock=$('#lock'),app=$('#app');fails=0;setUnlocked(true);setWho(name||(getLogin()||{}).user||'',adm!==false);lock.hidden=true;app.hidden=false;syncLoginButtons();const L9=getLogin();if(adm!==false&&L9&&(L9.pending||[]).length)say(L9.pending.length+' account request(s) waiting. Open Login settings to approve them.');}
 function resetAll(btn){
   if(!btn.dataset.sure){btn.dataset.sure='1';btn.textContent='Press again: this deletes all quotes saved in this app';return;}
   try{localStorage.clear();}catch(e){}setUnlocked(false);location.reload();
 }
 function showLock(){
   const lock=$('#lock'),app=$('#app');app.hidden=true;lock.hidden=false;
-  const L0=getLogin();
-  if(!L0){
-    const err=h('div',{class:'err',role:'alert'}),u=h('input',{id:'newuser',type:'email',autocomplete:'email',required:true}),p=h('input',{id:'newpass',type:'password',autocomplete:'new-password'}),p2=h('input',{id:'newpass2',type:'password',autocomplete:'new-password'});
-    const form=h('form',{onsubmit:async e=>{e.preventDefault();const user=u.value.trim();if(!cryptoOk()){err.textContent='This browser cannot create a login. Open this file in Chrome or Edge.';return;}if(!user){err.textContent='Enter your email address.';return;}if(p.value.length<4){err.textContent='The passcode needs at least 4 characters.';return;}if(p.value!==p2.value){err.textContent='The passcodes do not match.';return;}const r=await makeLogin(user,p.value);if(!setLogin(r.cfg)){err.textContent='This browser cannot save the login.';return;}setUnlocked(true);enter();renderSettings('Account created. Save your recovery code below, then set up a six-digit authenticator code in Login settings.',r.code);}},h('h1',null,'Create your Quote Notebook account'),h('p',null,'Create an account with your email and passcode to continue.'),h('label',null,'Email address',u),h('label',null,'Passcode (4 or more characters)',p),h('label',null,'Repeat passcode',p2),err,h('button',{class:'primary',type:'submit'},'Create account'));
-    const choice=h('div',{class:'settings'},h('h1',null,'Quote Notebook'),h('p',null,'Choose how to continue.'),h('div',{class:'btns'},h('button',{type:'button',class:'primary',onclick:()=>{lock.replaceChildren(form);u.focus();}},'Create account'),h('button',{type:'button',onclick:()=>{lock.replaceChildren(h('div',{class:'settings'},h('h1',null,'Log in'),h('p',null,'No account is saved in this browser yet. If you created an account on another device or browser, its login is stored there. Open this notebook in that browser to log in.'),h('button',{type:'button',onclick:showLock},'← Back')));}},'Log in to existing account')));
-    lock.replaceChildren(choice);return;
-  }
-  const needT=!!L0.tsec;
-  const err=h('div',{class:'err',role:'alert'}),u=h('input',{id:'lu',type:'email',autocomplete:'email',required:true}),pw=h('input',{id:'lp',type:'password',autocomplete:'current-password'});
+  const L0=getLogin(),needT=!!(L0&&L0.tsec);
+  const err=h('div',{class:'err',role:'alert'}),u=h('input',{id:'lu',autocomplete:'username'}),pw=h('input',{id:'lp',type:'password',autocomplete:'current-password'});
   const tc=needT?h('input',{id:'lt',inputmode:'numeric',maxlength:'7',autocomplete:'one-time-code',placeholder:'6 digits'}):null;
   const form=h('form',{onsubmit:async e=>{
     e.preventDefault();if(tooMany(err))return;
-    if((await check(u.value,pw.value))&&(!needT||await checkTotp(L0.tsec,tc.value))){enter();return;}
+    const who=await check(u.value,pw.value);
+    if(who&&(!who.admin||!needT||await checkTotp(L0.tsec,tc.value))){enter(who.name,who.admin);return;}
     pw.value='';if(tc)tc.value='';err.textContent=needT?'Wrong user name, passcode or code.':'Wrong user name or passcode.';wrong();
-  }},h('h1',null,'Quote Notebook'),h('label',null,'Email address',u),h('label',null,'Passcode',pw),needT?h('label',null,'Code from your authenticator app',tc):null,err,h('button',{class:'primary',type:'submit'},'Log in and open notebook'),
+  }},h('h1',null,'Quote Notebook'),h('label',null,'User name or email',u),h('label',null,'Passcode',pw),needT?h('label',null,'Authenticator code (administrator only)',tc):null,err,h('button',{class:'primary',type:'submit'},'Log in'),
+    h('button',{type:'button',id:'signup',onclick:showSignup},'Create account'),
     h('button',{type:'button',id:'forgot',onclick:showForgot},'Forgot passcode?'));
   lock.replaceChildren(form);u.focus();
+}
+function showSignup(){
+  const lock=$('#lock'),err=h('div',{class:'err',role:'alert'}),ok=h('div',{class:'err',role:'status',style:'color:var(--good)'});
+  const nm=h('input',{id:'sn',autocomplete:'username'}),em=h('input',{id:'se',type:'email',autocomplete:'email'}),a=h('input',{id:'sa',type:'password',autocomplete:'new-password'}),b=h('input',{id:'sb',type:'password',autocomplete:'new-password'});
+  const form=h('form',{onsubmit:async e=>{
+    e.preventDefault();err.textContent='';ok.textContent='';
+    const L=getLogin();if(!L){err.textContent='Login is not set up on this computer.';return;}
+    const n=nm.value.trim(),mail=em.value.trim();
+    if(!n){err.textContent='Enter a user name.';return;}
+    if(!validEmail(mail)){err.textContent='Enter a valid email address.';return;}
+    if(a.value.length<4){err.textContent='The passcode needs at least 4 characters.';return;}
+    if(a.value!==b.value){err.textContent='The two passcodes are different.';return;}
+    if(nameTaken(L,n,mail)){err.textContent='This user name or email is already used, or already waiting for approval.';return;}
+    if((L.pending||[]).length>=20){err.textContent='Too many requests are waiting. Ask the administrator to clear them.';return;}
+    const salt=rnd(),pending=[...(L.pending||[]),{user:n,email:mail,salt,hash:await hashPass(a.value,salt),at:today()}];
+    if(!setLogin({...L,pending})){err.textContent='This browser cannot save the request.';return;}
+    form.reset();ok.textContent='Request sent. The administrator must approve it on this computer before you can log in.';
+  }},h('h1',null,'Create account'),h('p',null,'Enter a user name, your email and a passcode. The administrator has to approve your account before you can log in. Afterwards you can log in with the user name or the email.'),
+    h('label',null,'User name',nm),h('label',null,'Email',em),h('label',null,'Passcode (4 or more characters)',a),h('label',null,'Repeat passcode',b),err,ok,
+    h('button',{class:'primary',type:'submit',id:'sendreq'},'Send request'),h('button',{type:'button',id:'backlogin2',onclick:showLock},'← Back to login'));
+  lock.replaceChildren(form);nm.focus();
 }
 function showForgot(){
   const lock=$('#lock'),L=getLogin(),err=h('div',{class:'err',role:'alert'});
@@ -1512,20 +1589,25 @@ function showForgot(){
       h('p',null,'This login has no recovery code. The only way back in is to delete all quotes saved in this app, then use Restore with your Backup file.'),err,resetBtn,back2));return;
   }
   const rc=h('input',{id:'rc',autocomplete:'off',placeholder:'XXXX-XXXX-XXXX-XXXX'}),np=h('input',{id:'np',type:'password',autocomplete:'new-password'}),np2=h('input',{id:'np2',type:'password',autocomplete:'new-password'});
+  const fe=h('input',{id:'fe',type:'email',autocomplete:'email'});
   const form=h('form',{class:'settings',onsubmit:async e=>{
     e.preventDefault();if(tooMany(err))return;
     if(np.value.length<4){err.textContent='The new passcode needs at least 4 characters.';return;}
     if(np.value!==np2.value){err.textContent='The two passcodes are different.';return;}
+    if(L.email&&fe.value.trim().toLowerCase()!==L.email.toLowerCase()){err.textContent='That is not the administrator email.';wrong();return;}
     if((await hashPass(normRec(rc.value),L.rsalt))!==L.rhash){err.textContent='That recovery code is wrong.';wrong();return;}
-    const {cfg,code}=await makeLogin(L.user,np.value);
+    const {cfg,code}=await makeLogin(L.user,np.value);if(L.users)cfg.users=L.users;if(L.pending)cfg.pending=L.pending;if(L.email)cfg.email=L.email;
     if(!setLogin(cfg)){err.textContent='This browser cannot save the new login.';return;}
-    enter();renderSettings('Passcode changed. Your old recovery code no longer works. Save the new one below.'+(L.tsec?' The authenticator code was switched off; set it up again if you want it.':''),code);
-  }},h('h1',null,'Forgot passcode'),h('p',null,'Enter the recovery code you saved when you turned on login, then choose a new passcode. Your quotes stay.'),
-    h('label',null,'Recovery code',rc),h('label',null,'New passcode (4 or more characters)',np),h('label',null,'Repeat new passcode',np2),err,
-    h('button',{class:'primary',type:'submit'},'Set new passcode'),h('p',{class:'status'},'No recovery code? You can delete all quotes and start over, then Restore from a Backup.'),resetBtn,back2);
+    enter(L.user,true);renderSettings('Passcode changed. Your old recovery code no longer works. Save the new one below.'+(L.tsec?' The authenticator code was switched off; set it up again if you want it.':''),code);
+  }},h('h1',null,'Forgot passcode'),h('p',null,'Administrator: enter your email and the recovery code you saved, then choose a new passcode. Your quotes stay. This app cannot email a passcode, because passcodes are stored only in scrambled form and cannot be read back.'),
+    L.email?h('label',null,'Administrator email',fe):null,h('label',null,'Recovery code',rc),h('label',null,'New passcode (4 or more characters)',np),h('label',null,'Repeat new passcode',np2),err,
+    h('button',{class:'primary',type:'submit'},'Set new passcode'),h('p',{class:'status'},'No recovery code? You can delete all quotes and start over, then Restore from a Backup.'),
+    h('h3',null,'Not the administrator?'),h('p',{class:'status'},'Ask the administrator to set a new passcode for you in Login settings.'),
+    L.email?h('a',{id:'mailadmin',href:'mailto:'+L.email+'?subject='+encodeURIComponent('Quote Notebook: new passcode needed')+'&body='+encodeURIComponent('Please set a new passcode for my account.')},'Write an email to the administrator ('+L.email+')'):null,
+    resetBtn,back2);
   lock.replaceChildren(form);rc.focus();
 }
-function syncLoginButtons(){const on=!!getLogin();$('#logout').hidden=!on;$('#login').textContent=on?'Login settings':'Login';}
+function syncLoginButtons(){const on=!!getLogin();$('#who').hidden=!on;$('#who').textContent=on?'Signed in: '+(whoAmI().name||getLogin().user):'';$('#logout').hidden=!on;$('#login').textContent=on?'Login settings':'Login';}
 function renderSettings(done,code,setup){
   inReports=true;cur=null;
   const L=getLogin(),msg=h('div',{class:'err',role:'alert'});
@@ -1536,19 +1618,36 @@ function renderSettings(done,code,setup){
   let body;
   if(!cryptoOk())body=[h('p',null,'This browser cannot protect a passcode. Open the notebook in Chrome or Edge to use login.')];
   else if(!L)body=[h('p',null,'Turn on login to ask for a user name and passcode every time the notebook is opened. You will also get a recovery code in case you forget the passcode.'),
-    field2('su','User name'),field2('sp','Passcode (4 or more characters)','password'),field2('sp2','Repeat passcode','password'),
+    field2('su','User name'),field2('sm','Email (shown on the Forgot passcode screen and usable to log in)'),field2('sp','Passcode (4 or more characters)','password'),field2('sp2','Repeat passcode','password'),
     h('button',{type:'button',class:'primary',onclick:async()=>{
-      const u=$('#su').value.trim(),a=$('#sp').value,b=$('#sp2').value;
-      if(!u)return fail('Enter a user name.');if(a.length<4)return fail('The passcode needs at least 4 characters.');if(a!==b)return fail('The two passcodes are different.');
-      const r=await makeLogin(u,a);
+      const u=$('#su').value.trim(),a=$('#sp').value,b=$('#sp2').value,em=$('#sm').value.trim();
+      if(!u)return fail('Enter a user name.');if(!validEmail(em))return fail('Enter a valid email address.');if(a.length<4)return fail('The passcode needs at least 4 characters.');if(a!==b)return fail('The two passcodes are different.');
+      const r=await makeLogin(u,a);r.cfg.email=em;
       if(!setLogin(r.cfg))return fail('This browser cannot save the login.');
-      setUnlocked(true);syncLoginButtons();renderSettings('Login is on. Save your recovery code below.',r.code);}},'Turn on login')];
-  else body=[h('p',null,'Login is on for user “'+L.user+'”.'+(L.rhash?'':' There is no recovery code yet.')),
+      setUnlocked(true);setWho(u,true);syncLoginButtons();renderSettings('Login is on. Save your recovery code below.',r.code);}},'Turn on login')];
+  else if(!whoAmI().adm){
+    const me=(L.users||[]).find(x=>x.user.toLowerCase()===whoAmI().name.toLowerCase());
+    body=[h('p',null,'You are signed in as “'+whoAmI().name+'”. Only the administrator can add users or change the login.'),
+      field2('cp','Current passcode','password'),field2('sp','New passcode (4 or more characters)','password'),field2('sp2','Repeat new passcode','password'),
+      h('button',{type:'button',class:'primary',id:'mychange',onclick:async()=>{
+        if(tooMany(msg))return;if(!me||(await hashPass($('#cp').value,me.salt))!==me.hash){wrong();return fail('The current passcode is wrong.');}
+        const a=$('#sp').value,b=$('#sp2').value;if(a.length<4)return fail('The new passcode needs at least 4 characters.');if(a!==b)return fail('The two new passcodes are different.');
+        const salt=rnd(),hash=await hashPass(a,salt),users=(getLogin().users||[]).map(x=>x.user===me.user?{user:me.user,salt,hash}:x);
+        if(!setLogin({...getLogin(),users}))return fail('This browser cannot save the login.');renderSettings('Your passcode was changed.');}},'Change my passcode')];
+  }
+  else body=[h('p',null,'Login is on for administrator “'+L.user+'”.'+(L.rhash?'':' There is no recovery code yet.')),
     field2('cp','Current passcode (needed for the buttons below)','password'),
     h('div',{class:'btns'},h('button',{type:'button',id:'newrec',onclick:async()=>{
       if(tooMany(msg))return;if(!(await checkPass($('#cp').value))){wrong();return fail('The current passcode is wrong.');}
       const rsalt=rnd(),c=newRecovery(),cfg={...getLogin(),rsalt,rhash:await hashPass(normRec(c),rsalt)};
       if(!setLogin(cfg))return fail('This browser cannot save the login.');renderSettings('New recovery code created. The old one no longer works.',c);}},L.rhash?'New recovery code':'Create recovery code')),
+    h('h3',null,'Email'),
+    h('p',{class:'status'},L.email?'Administrator email: '+L.email+'. You can also log in with it. This app cannot send email, so it is used only on the Forgot passcode screen and to log in.':'No email saved yet. Add one below.'),
+    field2('sem','New email'),
+    h('div',{class:'btns'},h('button',{type:'button',id:'semsave',onclick:async()=>{
+      if(tooMany(msg))return;if(!(await checkPass($('#cp').value))){wrong();return fail('The current passcode is wrong.');}
+      const em=$('#sem').value.trim();if(!validEmail(em))return fail('Enter a valid email address.');
+      setLogin({...getLogin(),email:em});renderSettings('Email saved.');}},'Save email')),
     h('h3',null,'Authenticator code'),
     ...(setup?[h('p',null,'1. On your phone open Google Authenticator or Microsoft Authenticator and choose “Add account” then “Enter a setup key”. 2. Account name: Quote Notebook. 3. Key (time based):'),
         h('div',{class:'code',id:'tsec'},setup.match(/.{4}/g).join(' ')),
@@ -1567,15 +1666,41 @@ function renderSettings(done,code,setup){
         h('div',{class:'btns'},h('button',{type:'button',id:'tstart',onclick:async()=>{
           if(tooMany(msg))return;if(!(await checkPass($('#cp').value))){wrong();return fail('Type the current passcode above first.');}
           renderSettings(null,null,newSecret());}},'Set up authenticator code'))]),
+    h('h3',null,'Account requests'+((L.pending||[]).length?' ('+L.pending.length+')':'')),
+    (L.pending||[]).length?h('p',{class:'status'},'People ask for an account with “Create account” on the login screen. Type your passcode above, then approve or reject.'):h('p',{class:'status'},'No requests waiting. People can ask for an account with “Create account” on the login screen of this computer.'),
+    ...(L.pending||[]).map(r=>h('div',{class:'btns'},h('strong',{dir:'auto'},r.user+(r.email?' · '+r.email:'')),h('span',{class:'status'},r.at||''),
+      h('button',{type:'button',class:'primary',onclick:async()=>{
+        if(tooMany(msg))return;if(!(await checkPass($('#cp').value))){wrong();return fail('Type your current passcode above first.');}
+        const cur=getLogin(),f=(cur.pending||[]).find(x=>x.user===r.user);if(!f)return renderSettings();
+        const users=[...(cur.users||[]).filter(x=>x.user.toLowerCase()!==r.user.toLowerCase()),{user:f.user,email:f.email||'',salt:f.salt,hash:f.hash}],pending=cur.pending.filter(x=>x.user!==r.user),c={...cur,users};
+        if(pending.length)c.pending=pending;else delete c.pending;setLogin(c);renderSettings('“'+r.user+'” approved. They can log in now.');}},'Approve'),
+      h('button',{type:'button',class:'danger',onclick:async()=>{
+        if(tooMany(msg))return;if(!(await checkPass($('#cp').value))){wrong();return fail('Type your current passcode above first.');}
+        const cur=getLogin(),pending=(cur.pending||[]).filter(x=>x.user!==r.user),c={...cur};
+        if(pending.length)c.pending=pending;else delete c.pending;setLogin(c);renderSettings('Request from “'+r.user+'” rejected.');}},'Reject'))),
+    h('h3',null,'Users'),
+    h('p',{class:'status'},'Other people can open the notebook with their own user name and passcode. They can use everything, but only you can add users or change the login, and the authenticator code is for you only. Type your passcode above to use these buttons.'),
+    ...(L.users||[]).map(u=>h('div',{class:'btns'},h('strong',{dir:'auto'},u.user+(u.email?' · '+u.email:'')),h('button',{type:'button',class:'danger',onclick:async()=>{
+      if(tooMany(msg))return;if(!(await checkPass($('#cp').value))){wrong();return fail('The current passcode is wrong.');}
+      const users=(getLogin().users||[]).filter(x=>x.user!==u.user);const c={...getLogin(),users};if(!users.length)delete c.users;setLogin(c);renderSettings('User “'+u.user+'” removed.');}},'Remove'))),
+    field2('un','User name'),field2('ue','Email (optional)'),field2('up','Passcode (4 or more characters)','password'),field2('up2','Repeat passcode','password'),
+    h('div',{class:'btns'},h('button',{type:'button',id:'uadd',onclick:async()=>{
+      if(tooMany(msg))return;if(!(await checkPass($('#cp').value))){wrong();return fail('Type your current passcode above first.');}
+      const n=$('#un').value.trim(),a=$('#up').value,b=$('#up2').value,em=$('#ue').value.trim();
+      if(!n)return fail('Enter the user name.');if(em&&!validEmail(em))return fail('That email address is not valid.');
+      if(n.toLowerCase()===L.user.toLowerCase()||(em&&em.toLowerCase()===String(L.email||'').toLowerCase()))return fail('That is the administrator.');
+      if(a.length<4)return fail('The passcode needs at least 4 characters.');if(a!==b)return fail('The two passcodes are different.');
+      const salt=rnd(),users=(getLogin().users||[]).filter(x=>x.user.toLowerCase()!==n.toLowerCase());users.push({user:n,email:em,salt,hash:await hashPass(a,salt)});
+      if(!setLogin({...getLogin(),users}))return fail('This browser cannot save the login.');renderSettings('User “'+n+'” saved. If the name existed, the passcode was replaced.');}},'Add user or set a new passcode')),
     h('h3',null,'Change login'),field2('su','New user name'),field2('sp','New passcode (4 or more characters)','password'),field2('sp2','Repeat new passcode','password'),
     h('div',{class:'btns'},
       h('button',{type:'button',class:'primary',onclick:async()=>{
         if(tooMany(msg))return;if(!(await checkPass($('#cp').value))){wrong();return fail('The current passcode is wrong.');}
         const u=$('#su').value.trim()||L.user,a=$('#sp').value,b=$('#sp2').value;
         if(a.length<4)return fail('The new passcode needs at least 4 characters.');if(a!==b)return fail('The two new passcodes are different.');
-        const r=await makeLogin(u,a);if(L.tsec)r.cfg.tsec=L.tsec;
+        const r=await makeLogin(u,a);if(L.tsec)r.cfg.tsec=L.tsec;if(L.users)r.cfg.users=L.users;if(L.pending)r.cfg.pending=L.pending;if(L.email)r.cfg.email=L.email;
         if(!setLogin(r.cfg))return fail('This browser cannot save the login.');
-        syncLoginButtons();renderSettings('Login changed. Save your new recovery code below.',r.code);}},'Change login'),
+        setWho(u,true);syncLoginButtons();renderSettings('Login changed. Save your new recovery code below.',r.code);}},'Change login'),
       h('button',{type:'button',class:'danger',onclick:async()=>{
         if(tooMany(msg))return;if(!(await checkPass($('#cp').value))){wrong();return fail('The current passcode is wrong.');}
         setLogin(null);setUnlocked(false);syncLoginButtons();renderSettings('Login is off.');}},'Turn off login'))];
@@ -1585,12 +1710,15 @@ function renderSettings(done,code,setup){
   view.replaceChildren(h('div',{class:'wrap',style:'padding:0'},
     h('div',{class:'bar'},h('h2',null,'Login'),h('button',{type:'button',onclick:back},'← Back')),
     h('div',{class:'settings'},msg,codeBox,...body,
+      h('div',{id:'licbox'}),
       h('p',{class:'status'},'This login keeps casual visitors out of the notebook on this computer. It does not encrypt your quotes, so do not rely on it for secrets. Keep a Backup.'))));
+  drawLic();
 }
 $('#login').addEventListener('click',()=>{if(cur&&pending.has(cur.id))flush(cur.id);cur=null;renderSettings();window.scrollTo(0,0);});
 $('#logout').addEventListener('click',()=>{if(cur&&pending.has(cur.id))flush(cur.id);setUnlocked(false);cur=null;search.value='';showLock();});
 syncLoginButtons();
-if(!unlocked()){if(cryptoOk())showLock();else say('This browser cannot check the login, so it was skipped. Open the notebook in Chrome or Edge.',true);}
+if(window.__REQUIRE_LICENSE){$('#app').hidden=true;$('#lock').hidden=false;licStatus().then(st=>{if(st.state==='ok')proceedAfterLicense();else showLicense(st);});}
+else if(getLogin()&&!unlocked()){if(cryptoOk())showLock();else say('This browser cannot check the login, so it was skipped. Open the notebook in Chrome or Edge.',true);}
 
 /* ---------- computer app ---------- */
 function drawIcon(){
