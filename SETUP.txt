@@ -1,0 +1,47 @@
+GITHUB PAGES SETUP
+
+Forgot passcode requests a 6-digit email code, verifies it, then offers
+Create new passcode.
+
+1. Create a project at https://supabase.com/.
+2. In Supabase SQL Editor, copy notebook-setup.sql and run it once.
+   This creates account approval controls.
+3. In project API settings, copy the Project URL and publishable key.
+   Open index.html in Notepad. Find SUPABASE_URL and
+   SUPABASE_PUBLISHABLE_KEY near the online login section. Replace the two
+   placeholder values. Use only the publishable key (or legacy anon key).
+   Never put a secret key or service_role key in GitHub.
+4. In Authentication settings, enable email/password and email confirmation.
+   Set Site URL to your full GitHub Pages address.
+5. In Authentication > Email Templates > Reset Password, set the email body to
+   <h2>Quote Notebook passcode reset</h2>
+   <p>Your verification code is {{ .Token }}</p>
+   Save. The page expects a 6-digit code. Keep OTP length set to 6.
+   Configure custom SMTP under Authentication email settings for delivery
+   to users outside your Supabase team. The built-in sender is restricted.
+6. Upload the edited index.html to the repository, replacing the old file.
+   Do not upload credentials or the SQL file to run the site.
+7. Open your GitHub Pages site, Create account, and confirm your email.
+   In Supabase SQL Editor, replace the email below with your own confirmed
+   email and run this once to make yourself administrator.
+
+   update public.notebook_profiles
+   set is_admin = true, status = 'approved'
+   where id = (select id from auth.users
+               where lower(email) = lower('YOUR_ADMIN_EMAIL')
+               and email_confirmed_at is not null);
+
+8. Log in. Open Login settings to approve or reject other accounts.
+   To test reset, log out, choose Forgot passcode, request the code, enter
+   it, then choose Create new passcode.
+
+IMPORTANT
+Existing browser-only logins do not migrate. Create new online accounts.
+Back up your notebook before replacing the old page. Quote, inventory and
+accounting data still live in each browser's local storage. They are not
+shared across devices or protected by Supabase database permissions.
+Use Backup and Restore for notebook data. A shared secure notebook needs
+a separate database integration.
+
+The code was syntax checked. Live email delivery and Supabase login require
+your project configuration and have not been tested with your credentials.
