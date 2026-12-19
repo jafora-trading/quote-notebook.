@@ -368,7 +368,8 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)[...pending
 function haystack(q){
   return [q.quoteNo,q.customer,q.status,q.purchase.status,q.notes,...['sales','purchase'].flatMap(k=>[...q[k].items.flatMap(i=>[i.desc,i.hs,i.supplier]),...q[k].charges.flatMap(c=>[c.desc,c.ref])])].join(' ').toLowerCase();
 }
-let listMode='all', onDash=true, backDash=true;
+let listMode='all', onDash=true, backDash=true, docView='both';
+const viewForMode=mode=>mode==='sales'?'sales':mode==='purch'?'purchase':'both';
 const LISTS={all:'All quotes',quotes:'Quotations (not yet ordered)',sales:'Sales (ordered, delivered, invoiced)',purch:'Purchases (requested or later)'};
 const MODEID={quotes:'mq',sales:'ms',purch:'mp',all:'ma'};
 function setNav(id){document.querySelectorAll('#menu button').forEach(b=>b.removeAttribute('aria-current'));const b=document.getElementById(id);if(b)b.setAttribute('aria-current','page');}
@@ -383,6 +384,7 @@ function renderList(){
   if(!ready)return;
   inReports=false;onDash=false;
   const t=search.value.trim(),mode=t?'all':listMode,list=matches();
+  newBtn.textContent=mode==='sales'?'+ New sale':mode==='purch'?'+ New purchase':'+ New quote';
   setNav(t?'ma':MODEID[listMode]);
   if(!list.length){
     view.replaceChildren(h('div',{class:'bar'},h('h2',null,t?'Matching quotes':LISTS[mode])),h('div',{class:'panel empty'},quotes.size?(t?'No quote matches “'+t+'”.':'Nothing here yet. Quotes appear in this list when their status fits.'):'No quotes yet. Press “New quote”, type the quote number, then add what you sell and what you buy.'));
@@ -391,8 +393,8 @@ function renderList(){
   const L=list.map(([id,q])=>({id,q,c:calc(q)}));
   let cols,rows;
   if(mode==='sales'){
-    cols=[['Quote no.','t'],['Date','t'],['Customer','t'],['Status','t'],['Sales excl. VAT','m'],['VAT','m'],['Total incl. VAT','m'],['Profit','m']];
-    rows=L.map(({q,c})=>[q.quoteNo||'(no number)',q.date,q.customer,q.status,c.s.total,c.s.vat,c.s.gross,c.profit]);
+    cols=[['Sale no.','t'],['Date','t'],['Customer','t'],['Status','t'],['Sales excl. VAT','m'],['VAT','m'],['Total incl. VAT','m']];
+    rows=L.map(({q,c})=>[q.quoteNo||'(no number)',q.date,q.customer,q.status,c.s.total,c.s.vat,c.s.gross]);
   }else if(mode==='purch'){
     cols=[['Quote no.','t'],['Date','t'],['Supplier / PO','t'],['Purchase status','t'],['Purchase excl. VAT','m'],['VAT','m'],['Total incl. VAT','m'],['For customer','t']];
     rows=L.map(({q,c})=>[q.quoteNo||'(no number)',q.date,suppliersOf(q),q.purchase.status,c.p.total,c.p.vat,c.p.gross,q.customer]);
@@ -411,7 +413,7 @@ function renderList(){
 function open(id){
   if(cur&&pending.has(cur.id))flush(cur.id);
   const q=quotes.get(id);if(!q)return;
-  backDash=onDash||inReports;cur={id,q:clone(q)};renderQuote();window.scrollTo(0,0);
+  backDash=onDash||inReports;docView=backDash||search.value.trim()?'both':viewForMode(listMode);cur={id,q:clone(q)};renderQuote();window.scrollTo(0,0);
 }
 function back(){if(cur&&pending.has(cur.id))flush(cur.id);const toDash=cur?backDash:true;cur=null;search.value='';if(toDash)renderDash();else renderList();}
 function field(label,obj,key,opts={}){
@@ -529,7 +531,7 @@ function section(key){
   return h('section',{class:'panel '+(buy?'buy':'sale')},
     h('div',{class:'sidehead'},h('h2',null,buy?'Purchase (what you buy and pay)':'Sales (what you sell and charge)')),
     buy&&h('div',{class:'meta'},field('Purchase status',s,'status',{id:'pstatus',options:PSTATUS})),
-    h('div',{class:'bar'},h('h3',null,'Items'),buy&&canWrite&&h('button',{type:'button',onclick:copyItems},'Copy items from Sales')),
+    h('div',{class:'bar'},h('h3',null,'Items'),buy&&canWrite&&docView==='both'&&h('button',{type:'button',onclick:copyItems},'Copy items from Sales')),
     h('div',{class:'rows'},s.items.length?head('item',heads):null,s.items.map((it,i)=>itemRow(key,it,i))),
     canWrite&&h('button',{type:'button',class:'add',onclick:()=>addLine(key,'items',blankItem())},'+ Add item'),
     h('h3',null,'Logistics and customs charges'),
@@ -542,7 +544,7 @@ function section(key){
 }
 function renderRates(){
   const box=$('#rates');if(!box)return;const q=cur.q;
-  const used=new Set(['sales','purchase'].flatMap(k=>[...q[k].items,...q[k].charges].map(x=>x.cur)).filter(c=>c&&c!==BASE));
+  const used=new Set((docView==='both'?['sales','purchase']:[docView]).flatMap(k=>[...q[k].items,...q[k].charges].map(x=>x.cur)).filter(c=>c&&c!==BASE));
   box.hidden=!used.size;
   box.replaceChildren(h('h3',null,'Exchange rates for this quote (check before use)'),
     h('div',{class:'rates'},[...used].map(c=>field('1 '+c+' = ? SAR',q.rates,c,{id:'rate'+c,num:true}))));
@@ -563,7 +565,7 @@ function recalc(){
   });
   const cell=(l,v,cls)=>h('div',null,h('span',null,l),h('strong',{class:cls},v));
   const tone=Number.isFinite(c.profit)?(c.profit<0?'neg':'pos'):'';
-  $('#summary').replaceChildren(cell('Sales total',sar(c.s.total)),cell('Purchase total',sar(c.p.total)),cell(c.profit<0?'Loss':'Profit',sar(c.profit),tone),cell('Margin on sales',Number.isFinite(c.margin)?c.margin.toFixed(1)+'%':'—',tone),cell('VAT on sales',sar(c.s.vat)),cell('VAT on purchases',sar(c.p.vat)),cell('VAT payable (sales less purchases)',sar(c.s.vat-c.p.vat)),cell('Invoice total incl. VAT',sar(c.s.gross)));
+  $('#summary').replaceChildren(...(docView==='sales'?[cell('Sales total',sar(c.s.total)),cell('Sales VAT',sar(c.s.vat)),cell('Invoice total incl. VAT',sar(c.s.gross))]:docView==='purchase'?[cell('Purchase total',sar(c.p.total)),cell('Purchase VAT',sar(c.p.vat)),cell('Purchase total incl. VAT',sar(c.p.gross))]:[cell('Sales total',sar(c.s.total)),cell('Purchase total',sar(c.p.total)),cell(c.profit<0?'Loss':'Profit',sar(c.profit),tone),cell('Margin on sales',Number.isFinite(c.margin)?c.margin.toFixed(1)+'%':'—',tone),cell('VAT on sales',sar(c.s.vat)),cell('VAT on purchases',sar(c.p.vat)),cell('VAT payable (sales less purchases)',sar(c.s.vat-c.p.vat)),cell('Invoice total incl. VAT',sar(c.s.gross))]));
   $('#profit').replaceChildren(...breakdown(c.s,c.p));
   const w=$('#calcwarn');w.hidden=!bad;
   const n=q.quoteNo.trim().toLowerCase();
@@ -626,6 +628,7 @@ function quoteNoList(){
 }
 function renderQuote(){
   inReports=false;
+  newBtn.textContent=docView==='sales'?'+ New sale':docView==='purchase'?'+ New purchase':'+ New quote';
   const q=cur.q,y=window.scrollY;
   let del;
   del=canWrite&&h('button',{type:'button',class:'danger',onclick:()=>{
@@ -637,21 +640,21 @@ function renderQuote(){
     h('div',{class:'bar'},h('button',{type:'button',onclick:back},'← Back'),
       h('div',{class:'btns'},h('span',{class:'status',id:'savestate',role:'status'},pending.has(cur.id)?'Saving…':''),
         saveButton(),nextButton(),printButton(),
-        downloads&&h('button',{type:'button',onclick:()=>exportCsv([cur.q],'quote-'+(cur.q.quoteNo||'draft').replace(/[^\w.-]+/g,'_')+'.csv')},'Download CSV'),del)),
+        downloads&&h('button',{type:'button',onclick:()=>exportCsv([cur.q],'document-'+(cur.q.quoteNo||'draft').replace(/[^\w.-]+/g,'_')+'.csv',docView)},'Download CSV'),del)),
     h('div',{class:'panel'},h('div',{class:'meta'},
-      withSuggest(field('Quote number',q,'quoteNo',{id:'qno',code:true}),q,'quoteNo',quoteNoList),
+      withSuggest(field(docView==='sales'?'Sale number':docView==='purchase'?'Purchase number':'Quote number',q,'quoteNo',{id:'qno',code:true}),q,'quoteNo',quoteNoList),
       field('Date',q,'date',{id:'qdate',type:'date'}),
-      withSuggest(field('Customer',q,'customer',{id:'qcust'}),q,'customer',customerList,{kind:'customer',fn:partyCreate('customer')}),
-      field('Status',q,'status',{id:'qstat',options:STATUSES}),
-      field('VAT % on sales',q,'vat',{id:'qvat',num:true,ph:'15'}),
-      field('VAT % on purchases',q,'vatBuy',{id:'qvatb',num:true,ph:'15'}),
+      docView!=='purchase'&&withSuggest(field('Customer',q,'customer',{id:'qcust'}),q,'customer',customerList,{kind:'customer',fn:partyCreate('customer')}),
+      docView!=='purchase'&&field('Sales status',q,'status',{id:'qstat',options:STATUSES}),
+      docView!=='purchase'&&field('VAT % on sales',q,'vat',{id:'qvat',num:true,ph:'15'}),
+      docView!=='sales'&&field('VAT % on purchases',q,'vatBuy',{id:'qvatb',num:true,ph:'15'}),
       field('Notes',q,'notes',{id:'qnotes',area:true,cls:'full'})),
       h('div',{class:'note warn',id:'dupwarn',hidden:true},'Another quote already uses this number.')),
     h('div',{class:'summary',id:'summary'}),
     h('div',{class:'note warn',id:'calcwarn',hidden:true},'Totals show “—” because an exchange rate is missing or a number, such as the VAT %, is typed wrongly (red box).'),
-    h('div',{class:'panel',id:'profit'}),
+    h('div',{class:'panel',id:'profit',hidden:docView!=='both'}),
     h('div',{class:'panel',id:'rates'}),
-    section('sales'),section('purchase'),
+    docView!=='purchase'&&section('sales'),docView!=='sales'&&section('purchase'),
     canWrite&&h('div',{class:'btns',style:'justify-content:flex-end'},h('span',{class:'status','data-savecopy':''}),saveButton(),nextButton(),printButton())));
   renderRates();recalc();window.scrollTo(0,y);
 }
@@ -661,9 +664,9 @@ function saveCsv(rows,filename){
   const cell=v=>{let s=typeof v==='number'?(Number.isFinite(v)?v.toFixed(2):''):String(v??'');if(typeof v!=='number'&&/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
   downloads.save({filename,data:'\ufeff'+rows.map(r=>r.map(cell).join(',')).join('\r\n')}).catch(e=>{if(e&&e.code!=='declined')say('The file could not be downloaded here. Try again in a computer browser.',true);});
 }
-function exportCsv(list,filename){
+function exportCsv(list,filename,side='both'){
   const rows=[['Quote no','Date','Customer','Status','Side','Line type','Description','HS code','Supplier / Ref','Qty','Unit','Unit price','Currency','Rate to SAR','Amount SAR','Duty %','Duty SAR']];
-  list.forEach(q=>['sales','purchase'].forEach(key=>{
+  list.forEach(q=>(side==='both'?['sales','purchase']:[side]).forEach(key=>{
     const buy=key==='purchase',head=[q.quoteNo,q.date,q.customer,q.status,buy?'Purchase':'Sales'];
     q[key].items.forEach(i=>{const v=itemCalc(q,i,buy);rows.push([...head,'Item',i.desc,i.hs,i.supplier,i.qty,i.unit,i.price,i.cur,rateOf(q,i.cur),v.base,buy?i.duty:'',buy?v.duty:'']);});
     rows.push([...head,'VAT','VAT '+(buy?q.vatBuy:q.vat)+'%','','','','','',BASE,1,calc(q)[buy?'p':'s'].vat,'','']);
@@ -1000,22 +1003,22 @@ function quoteDoc(q){
   };
   const box=(rowsArr)=>'<table class="sum">'+rowsArr.map(([l,v,k])=>'<tr class="'+(k||'')+'"><td>'+esc(l)+'</td><td class="n">'+esc(v)+'</td></tr>').join('')+'</table>';
   const S=c.s,P=c.p,rate=k=>((q[k]||'').trim()||'0');
-  const used=[...new Set(['sales','purchase'].flatMap(k=>[...q[k].items,...q[k].charges].map(x=>x.cur)).filter(x=>x&&x!==BASE))];
+  const used=[...new Set((docView==='both'?['sales','purchase']:[docView]).flatMap(k=>[...q[k].items,...q[k].charges].map(x=>x.cur)).filter(x=>x&&x!==BASE))];
   const m=S.total>0?profit/S.total*100:NaN;
   const rates=used.length?'<p class="small">Exchange rates used: '+used.map(x=>'1 '+esc(x)+' = '+esc(q.rates&&q.rates[x]||'?')+' SAR').join(', ')+'</p>':'';
   const css='*{box-sizing:border-box}body{font:12px/1.45 "Segoe UI",Arial,sans-serif;color:#172033;margin:0;padding:24px;max-width:1000px;margin:0 auto}h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 6px;padding:5px 8px;background:#eef1f5;border-left:4px solid #2447b3}h2.buy{border-color:#8f5200}h2.sale{border-color:#0c7264}h3{font-size:12px;margin:12px 0 4px;color:#5b667a;text-transform:uppercase;letter-spacing:.05em}table{width:100%;border-collapse:collapse;margin:0 0 6px}th,td{padding:4px 6px;border-bottom:1px solid #d5dbe5;text-align:left;vertical-align:top}th{font-size:11px;color:#5b667a;background:#f6f8fb}.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.meta{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 16px;margin:10px 0}.meta b{display:block;font-size:10px;color:#5b667a;text-transform:uppercase}.sum{width:360px;margin-left:auto}.sum td{border:0;padding:2px 6px}.sum tr.t td{border-top:1px solid #172033;font-weight:700}.sum tr.i td{color:#5b667a}.neg{color:#b3261e}.pos{color:#0c7a43}.none,.small{color:#5b667a;font-size:11px}.bar{margin-bottom:12px}button{font:inherit;padding:7px 14px;border:1px solid #2447b3;background:#2447b3;color:#fff;border-radius:5px;cursor:pointer}h2,table,tr{break-inside:avoid}@page{size:A4;margin:12mm}@media print{.bar{display:none}body{padding:0}}';
   return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quote '+esc(q.quoteNo||'')+'</title><style>'+css+'</style></head><body>'+
   '<div class="bar"><button onclick="window.print()">Print / Save as PDF</button> <span class="small">In the print window choose “Save as PDF” as the printer.</span></div>'+
-  '<h1>Quote '+esc(q.quoteNo||'(no number)')+'</h1>'+
-  '<div class="meta"><div><b>Date</b>'+esc(q.date)+'</div><div><b>Customer</b><span dir="auto">'+esc(q.customer)+'</span></div><div><b>Status</b>'+esc(q.status)+'</div>'+
-  '<div><b>Purchase status</b>'+esc(q.purchase.status)+'</div><div><b>VAT on sales</b>'+esc(rate('vat'))+'%</div><div><b>VAT on purchases</b>'+esc(rate('vatBuy'))+'%</div></div>'+
+  '<h1>'+(docView==='sales'?'Sale':docView==='purchase'?'Purchase':'Quote')+' '+esc(q.quoteNo||'(no number)')+'</h1>'+
+  '<div class="meta"><div><b>Date</b>'+esc(q.date)+'</div>'+(docView!=='purchase'?'<div><b>Customer</b><span dir="auto">'+esc(q.customer)+'</span></div><div><b>Sales status</b>'+esc(q.status)+'</div><div><b>VAT on sales</b>'+esc(rate('vat'))+'%</div>':'')+
+  (docView!=='sales'?'<div><b>Purchase status</b>'+esc(q.purchase.status)+'</div><div><b>VAT on purchases</b>'+esc(rate('vatBuy'))+'%</div>':'')+'</div>'+
   (q.notes?'<p dir="auto"><b>Notes:</b> '+esc(q.notes)+'</p>':'')+rates+
-  '<h2 class="sale">Sales: what you sell and charge (SAR)</h2><h3>Items and sale prices</h3>'+itemTable('sales')+'<h3>Transportation, customs and other charges to the customer</h3>'+chargeTable('sales')+
-  box([['Items',show(S.items)],['Logistics / transportation',show(S.log)],['Customs charges',show(S.cus)],['Other charges',show(S.oth)],['Sales total excl. VAT',show(S.total),'t'],['VAT '+rate('vat')+'%',show(vs)],['Invoice total incl. VAT',show(S.gross),'t']])+
-  '<h2 class="buy">Purchase: what you buy and pay (SAR)</h2><h3>Items and purchase prices</h3>'+itemTable('purchase')+'<h3>Transportation, customs and other expenses you pay</h3>'+chargeTable('purchase')+
-  box([['Items',show(P.items)],['Customs duty (from Duty %)',show(P.duty)],['Logistics / transportation',show(P.log)],['Other customs charges',show(P.cus)],['Other expenses',show(P.oth)],['Purchase total excl. VAT',show(P.total),'t'],['VAT '+rate('vatBuy')+'%',show(vp)],['Purchase total incl. VAT',show(P.gross),'t']])+
-  '<h2>Profit calculation (SAR, before VAT)</h2>'+
-  box([['Total sales',show(S.total)],['Less purchase items',show(-P.items),'i'],['Less customs duty',show(-P.duty),'i'],['Less logistics / transportation',show(-P.log),'i'],['Less other customs charges',show(-P.cus),'i'],['Less other expenses',show(-P.oth),'i'],['Total purchase and expenses',show(-P.total),'t'],[profit<0?'Net loss':'Net profit',show(profit),'t'],['Margin on sales',Number.isFinite(m)?m.toFixed(1)+'%':'—','i'],['VAT payable (sales less purchases)',show(vs-vp)]])+
+  (docView!=='purchase'?'<h2 class="sale">Sales: what you sell and charge (SAR)</h2><h3>Items and sale prices</h3>'+itemTable('sales')+'<h3>Transportation, customs and other charges to the customer</h3>'+chargeTable('sales')+
+  box([['Items',show(S.items)],['Logistics / transportation',show(S.log)],['Customs charges',show(S.cus)],['Other charges',show(S.oth)],['Sales total excl. VAT',show(S.total),'t'],['VAT '+rate('vat')+'%',show(vs)],['Invoice total incl. VAT',show(S.gross),'t']]):'')+
+  (docView!=='sales'?'<h2 class="buy">Purchase: what you buy and pay (SAR)</h2><h3>Items and purchase prices</h3>'+itemTable('purchase')+'<h3>Transportation, customs and other expenses you pay</h3>'+chargeTable('purchase')+
+  box([['Items',show(P.items)],['Customs duty (from Duty %)',show(P.duty)],['Logistics / transportation',show(P.log)],['Other customs charges',show(P.cus)],['Other expenses',show(P.oth)],['Purchase total excl. VAT',show(P.total),'t'],['VAT '+rate('vatBuy')+'%',show(vp)],['Purchase total incl. VAT',show(P.gross),'t']]):'')+
+  (docView==='both'?'<h2>Profit calculation (SAR, before VAT)</h2>'+
+  box([['Total sales',show(S.total)],['Less purchase items',show(-P.items),'i'],['Less customs duty',show(-P.duty),'i'],['Less logistics / transportation',show(-P.log),'i'],['Less other customs charges',show(-P.cus),'i'],['Less other expenses',show(-P.oth),'i'],['Total purchase and expenses',show(-P.total),'t'],[profit<0?'Net loss':'Net profit',show(profit),'t'],['Margin on sales',Number.isFinite(m)?m.toFixed(1)+'%':'—','i'],['VAT payable (sales less purchases)',show(vs-vp)]]):'')+
   '<p class="small">Generated '+esc(new Date().toISOString().slice(0,16).replace('T',' '))+'</p>'+
   '<script>if(location.hash==="#print")addEventListener("load",function(){setTimeout(function(){print()},400)})<\/script></body></html>';
 }
@@ -1385,6 +1388,7 @@ $('#parties').addEventListener('click',()=>{
 
 /* ---------- dashboard and menu ---------- */
 function renderDash(){
+  newBtn.textContent='+ New quote';
   inReports=false;onDash=true;cur=null;setNav('dash');
   const {rows}=accRows(),ent=entries(),ym=today().slice(0,7);
   const mon=rows.filter(x=>(x.q.date||'').startsWith(ym)),sum=(l,f)=>l.reduce((a,x)=>a+f(x.c),0);
@@ -1429,9 +1433,12 @@ $('#searchform').addEventListener('submit',e=>{
 });
 newBtn.addEventListener('click',()=>{
   if(cur&&pending.has(cur.id))flush(cur.id);
+  if(!cur)docView=onDash||inReports?'both':viewForMode(listMode);
   const id='q'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
   const typed=cur?'':search.value.trim();
   const q=normalize({quoteNo:typed&&!matches().length?typed:'',date:today(),sales:{items:[blankItem()],charges:[]},purchase:{items:[blankItem()],charges:[]}});
+  if(docView==='sales')q.status='Ordered';
+  if(docView==='purchase')q.purchase.status='Requested';
   search.value='';cur={id,q};fresh.add(id);renderQuote();$('#qno').focus();
 });
 
