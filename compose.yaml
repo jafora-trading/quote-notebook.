@@ -1,0 +1,13 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ledger
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ledger-local
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ledger_data:/var/lib/postgresql/data
+volumes:
+  ledger_data:
