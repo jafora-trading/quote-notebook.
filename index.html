@@ -7,6 +7,7 @@
 <style>body{margin:0}[hidden]{display:none!important}</style>
 </head>
 <body>
+<script>window.__REQUIRE_LICENSE=true;</script>
 <script>
 (function(){
 const KEY='quoteNotebook.v1';
@@ -1556,11 +1557,13 @@ function showLock(){
     pw.value='';if(tc)tc.value='';err.textContent=needT?'Wrong user name, passcode or code.':'Wrong user name or passcode.';wrong();
   }},h('h1',null,'Quote Notebook'),h('label',null,'User name or email',u),h('label',null,'Passcode',pw),needT?h('label',null,'Authenticator code (administrator only)',tc):null,err,h('button',{class:'primary',type:'submit'},'Log in'),
     h('button',{type:'button',id:'signup',onclick:showSignup},'Create account'),
+    h('button',{type:'button',id:'haveappr0',onclick:showApproval},'I have an approval code'),
     h('button',{type:'button',id:'forgot',onclick:showForgot},'Forgot passcode?'));
   lock.replaceChildren(form);u.focus();
 }
 function showSignup(){
   const lock=$('#lock'),err=h('div',{class:'err',role:'alert'}),ok=h('div',{class:'err',role:'status',style:'color:var(--good)'});
+  const rbox=h('div',null);
   const nm=h('input',{id:'sn',autocomplete:'username'}),em=h('input',{id:'se',type:'email',autocomplete:'email'}),a=h('input',{id:'sa',type:'password',autocomplete:'new-password'}),b=h('input',{id:'sb',type:'password',autocomplete:'new-password'});
   const form=h('form',{onsubmit:async e=>{
     e.preventDefault();err.textContent='';ok.textContent='';
@@ -1574,11 +1577,35 @@ function showSignup(){
     if((L.pending||[]).length>=20){err.textContent='Too many requests are waiting. Ask the administrator to clear them.';return;}
     const salt=rnd(),pending=[...(L.pending||[]),{user:n,email:mail,salt,hash:await hashPass(a.value,salt),at:today()}];
     if(!setLogin({...L,pending})){err.textContent='This browser cannot save the request.';return;}
-    form.reset();ok.textContent='Request sent. The administrator must approve it on this computer before you can log in.';
+    const rid=pending[pending.length-1].hash.slice(0,16),rcode='RQ1.'+b64u.enc(new TextEncoder().encode(JSON.stringify({u:n,m:mail,r:rid})));
+    form.reset();ok.textContent='Request saved. Send the request code below to the seller or administrator. You can log in after they approve.';
+    rbox.replaceChildren(h('label',null,'Your request code',h('textarea',{id:'reqcode',rows:3,readonly:true},rcode)),
+      h('button',{type:'button',id:'copyreq',onclick:async()=>{try{await navigator.clipboard.writeText(rcode);ok.textContent='Request code copied.';}catch(x){$('#reqcode').select();}}},'Copy request code'),
+      h('button',{type:'button',id:'haveappr',onclick:showApproval},'I have an approval code'));
   }},h('h1',null,'Create account'),h('p',null,'Enter a user name, your email and a passcode. The administrator has to approve your account before you can log in. Afterwards you can log in with the user name or the email.'),
     h('label',null,'User name',nm),h('label',null,'Email',em),h('label',null,'Passcode (4 or more characters)',a),h('label',null,'Repeat passcode',b),err,ok,
-    h('button',{class:'primary',type:'submit',id:'sendreq'},'Send request'),h('button',{type:'button',id:'backlogin2',onclick:showLock},'← Back to login'));
+    h('button',{class:'primary',type:'submit',id:'sendreq'},'Send request'),rbox,h('button',{type:'button',id:'backlogin2',onclick:showLock},'← Back to login'));
   lock.replaceChildren(form);nm.focus();
+}
+function showApproval(){
+  const lock=$('#lock'),err=h('div',{class:'err',role:'alert'}),ta=h('textarea',{id:'apc',rows:4,placeholder:'Paste the approval code here'});
+  lock.replaceChildren(h('form',{class:'settings',onsubmit:async e=>{
+    e.preventDefault();err.style.color='var(--bad)';err.textContent='';
+    try{
+      const [p,sg]=ta.value.trim().split('.');if(!p||!sg)throw 0;
+      const pub=await crypto.subtle.importKey('jwk',LIC_PUB,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+      if(!(await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,b64u.dec(sg),b64u.dec(p))))throw 0;
+      const d=JSON.parse(new TextDecoder().decode(b64u.dec(p)));if(d.k!=='approve')throw 0;
+      const L=getLogin(),f=L&&(L.pending||[]).find(x=>x.user===d.u&&String(x.hash).slice(0,16)===d.r);
+      if(!f){err.textContent=(L&&(L.users||[]).some(x=>x.user===d.u))?'This account is already approved. Go back and log in.':'This approval code does not match a request saved on this computer. Send your request again from this computer.';return;}
+      const users=[...(L.users||[]).filter(x=>x.user.toLowerCase()!==f.user.toLowerCase()),{user:f.user,email:f.email||'',salt:f.salt,hash:f.hash}],pending=L.pending.filter(x=>x!==f),c={...L,users};
+      if(pending.length)c.pending=pending;else delete c.pending;
+      if(!setLogin(c)){err.textContent='This browser cannot save the account.';return;}
+      err.style.color='var(--good)';err.textContent='Approved. Go back and log in with “'+f.user+'”.';ta.value='';
+    }catch(x){err.textContent='This approval code is not valid. Copy the whole code again.';}
+  }},h('h1',null,'Approval code'),h('p',null,'Paste the approval code you received from the seller. Use the same computer and browser where you made the request.'),ta,err,
+    h('button',{class:'primary',type:'submit',id:'apgo'},'Activate account'),h('button',{type:'button',id:'backlogin3',onclick:showLock},'← Back to login')));
+  ta.focus();
 }
 function showForgot(){
   const lock=$('#lock'),L=getLogin(),err=h('div',{class:'err',role:'alert'});
